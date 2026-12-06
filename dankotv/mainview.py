@@ -62,9 +62,9 @@ class MainWindow(QMainWindow):
         self._cfg = cfg.load_settings()
         # Buffer de rebobinado: minutos de vivo que mpv retiene en memoria.
         try:
-            self._buffer_mins = max(0, int(self._cfg.get("buffer_mins", 30)))
+            self._buffer_mins = max(0, int(self._cfg.get("buffer_mins", 0)))
         except Exception:
-            self._buffer_mins = 30
+            self._buffer_mins = 0
         self._cache_secs = max(45, self._buffer_mins * 60)
         self.player = None
         self._rec = None  # (proc, ts_path, mp4_path, title) o None (ffmpeg directo/VOD)
@@ -306,6 +306,12 @@ class MainWindow(QMainWindow):
             self._buf_rec_pending = False
             self._rec_timer.stop()
             self._rec_label.hide()
+            if self._buffer_mins <= 0 and self._buffer:
+                try:
+                    self._buffer.stop()
+                except Exception:
+                    pass
+                self._buffer = None
             self.statusBar().showMessage("Grabación cancelada", 4000)
             return
         if self._buf_rec_start is not None:
@@ -414,8 +420,23 @@ class MainWindow(QMainWindow):
         def work():
             try:
                 final = buf.cut_between(start_mark, end_mark, out, offset_s=comp)
+                # Si el buffer era temporal (manual desactivado), soltar conexión.
+                if self._buffer_mins <= 0 and self._buffer is buf and self._buf_rec_start is None:
+                    try:
+                        buf.stop()
+                        if self._buffer is buf:
+                            self._buffer = None
+                    except Exception:
+                        pass
                 bridge.done.emit((final, ""))
             except Exception as e:
+                if self._buffer_mins <= 0 and self._buffer is buf and self._buf_rec_start is None:
+                    try:
+                        buf.stop()
+                        if self._buffer is buf:
+                            self._buffer = None
+                    except Exception:
+                        pass
                 bridge.done.emit((None, str(e)))
 
         threading.Thread(target=work, daemon=True).start()
@@ -473,7 +494,7 @@ class MainWindow(QMainWindow):
             f"⏺ Grabando {self._playing_title}... (⏺ para detener)", 10000)
 
     def _ensure_live_buffer(self, recmod=None):
-        """Devuelve un LiveBuffer activo; lo crea si hace falta."""
+        """Devuelve un LiveBuffer activo; lo crea si hace falta (on-demand)."""
         if self._buffer and self._buffer.is_active():
             return self._buffer
         if self._buffer:
@@ -484,7 +505,7 @@ class MainWindow(QMainWindow):
             self._buffer = None
         if recmod is None:
             from . import record as recmod
-        mins = self._buffer_mins if self._buffer_mins > 0 else 30
+        mins = self._buffer_mins if self._buffer_mins > 0 else 10
         self._buffer = recmod.LiveBuffer(
             self._playing_url, self._playing_title or "canal",
             max_minutes=max(5, int(mins)))
@@ -663,30 +684,25 @@ class MainWindow(QMainWindow):
             self._rec_label.move(self.width() - self._rec_label.width() - 12, 12)
 
     def set_buffer(self, mins):
-        """Menú Opciones: minutos de buffer del vivo (0 = mínimo para grabar).
-        Siempre se mantiene un buffer mínimo en vivo para grabación exacta."""
+        """Menú Opciones: buffer del vivo manual (0 = desactivado, mín 5 min)."""
         try:
-            self._buffer_mins = max(0, int(mins))
+            mins = int(mins)
         except Exception:
             return
+        self._buffer_mins = 0 if mins <= 0 else max(5, mins)
         self._cfg["buffer_mins"] = self._buffer_mins
         cfg.save_settings({"buffer_mins": self._buffer_mins})
         if self._buffer:
             self._buffer.stop()
             self._buffer = None
-        if self._playing_live and self._playing_url:
+        if self._buffer_mins > 0 and self._playing_live and self._playing_url:
             from . import record as recmod
-            eff = self._buffer_mins if self._buffer_mins > 0 else 5
             self._buffer = recmod.LiveBuffer(
                 self._playing_url, self._playing_title or "canal",
-                max_minutes=max(5, int(eff)))
+                max_minutes=self._buffer_mins)
             self._buffer.start()
-            if self._buffer_mins > 0:
-                self.statusBar().showMessage(
-                    f"Buffer del vivo: {self._buffer_mins} min", 6000)
-            else:
-                self.statusBar().showMessage(
-                    "Buffer del vivo: mínimo (5 min) para grabación exacta", 6000)
+            self.statusBar().showMessage(
+                f"Buffer del vivo: {self._buffer_mins} min", 6000)
         else:
             self.statusBar().showMessage("Buffer del vivo desactivado", 6000)
 
@@ -896,7 +912,7 @@ class MainWindow(QMainWindow):
         elif kind == "buffer":
             cur = self._buffer_mins
             self._buffer_acts = []
-            for mins in (15, 30, 60, 90, 0):
+            for mins in (5, 15, 30, 60, 90, 0):
                 label = "Desactivado" if mins == 0 else f"{mins} min"
                 act = QAction(label, self)
                 act.setCheckable(True)
@@ -908,7 +924,7 @@ class MainWindow(QMainWindow):
 
     def _on_buffer_menu(self, mins):
         self.set_buffer(mins)
-        for act, m in zip(self._buffer_acts, (15, 30, 60, 90, 0)):
+        for act, m in zip(self._buffer_acts, (5, 15, 30, 60, 90, 0)):
             act.setChecked(m == mins)
 
     def cycle_skin(self):
@@ -1233,18 +1249,16 @@ class MainWindow(QMainWindow):
         except Exception as e:
             QMessageBox.warning(self, "Video", f"Error: {e}")
         self._fetch_epg_strip(ch)
-        # (Re)arrancar buffer del vivo para este canal (siempre en vivo:
-        # necesario para grabación exacta al click).
+        # (Re)arrancar buffer del vivo solo si el usuario lo activó.
         try:
             if self._buffer:
                 self._buffer.stop()
                 self._buffer = None
-            if self._playing_live and self._playing_url:
+            if self._buffer_mins > 0 and self._playing_live and self._playing_url:
                 from . import record as recmod
-                mins = self._buffer_mins if self._buffer_mins > 0 else 5
                 self._buffer = recmod.LiveBuffer(
                     self._playing_url, self._playing_title or "canal",
-                    max_minutes=max(5, int(mins)))
+                    max_minutes=max(5, int(self._buffer_mins)))
                 self._buffer.start()
         except Exception as e:
             log.warning("buffer restart failed: %s", e)

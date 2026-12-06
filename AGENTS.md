@@ -4,7 +4,7 @@
 fue verificado empíricamente (probado en vivo contra IPTV real) o aprendido por errores
 propios durante el desarrollo. NO repetir errores ya probados.
 
-Última actualización: 21/11/2026 (local, no pusheado: grabación exacta en vivo desde el click usando marcas del LiveBuffer — contador = duración del archivo, buffer siempre activo en vivo, compensación interna -3.2s vivo/mpv, delay informado si el buffer no estaba listo; 18 tests verdes, build `0.3-20261121-2326`).
+Última actualización: 21/11/2026 (local, no pusheado: grabación exacta en vivo desde el click usando marcas del LiveBuffer — contador = duración del archivo, compensación interna -3.2s vivo/mpv; buffer del vivo manual (default off, mín 5 min) para no consumir conexión extra; al grabar sin buffer arranca on-demand y se suelta al terminar; 18 tests verdes).
 
 ---
 
